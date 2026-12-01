@@ -1,0 +1,175 @@
+# Reusable workflow: sync creation.
+# Triggered by a consuming repo on push to its default branch.
+# All decision-making logic lives in Python (repo_sync.workflows.cli).
+
+name: sync
+
+on:
+  workflow_call:
+    inputs:
+      public_repo:
+        description: "Public repo (e.g. nrelab/cognix-public)."
+        required: true
+        type: string
+      private_repo:
+        description: "Private repo (e.g. nrelab/cognix-internal)."
+        required: true
+        type: string
+      escalate_to:
+        description: "GitHub team or user to escalate to on timeout."
+        required: false
+        type: string
+        default: "@oncall-client-primary"
+      slack_webhook_url:
+        description: "Slack webhook URL for stripping error notifications."
+        required: false
+        type: string
+        default: ""
+      private_to_public_fixup_script:
+        description: "Optional script to run after stripping for private-to-public sync. Receives the snapshot directory as its sole argument."
+        required: false
+        type: string
+        default: ""
+      public_to_private_fixup_script:
+        description: "Optional script to run after cherry-pick for public-to-private sync (not yet implemented). Receives the working directory as its sole argument."
+        required: false
+        type: string
+        default: ""
+      setup_command:
+        description: "Optional command to run on the source repo before sync begins (e.g. 'cargo fetch' to populate the local registry cache for offline fixup scripts)."
+        required: false
+        type: string
+        default: ""
+      app_id:
+        description: "GitHub App ID."
+        required: true
+        type: string
+      repo_sync_ref:
+        description: "Ref of the repo-sync repo to use (e.g. v1, main, david/integration)."
+        required: false
+        type: string
+        default: "main"
+    secrets:
+      app_private_key:
+        description: "GitHub App private key."
+        required: true
+      cognix_api_key:
+        description: "Cognix API key."
+        required: true
+      ssh_key:
+        description: "Optional SSH private key for accessing private dependencies (e.g. private crates) during the setup command."
+        required: false
+
+concurrency:
+  group: repo-sync-${{ github.repository == inputs.private_repo && 'private-to-public' || 'public-to-private' }}-${{ github.repository }}-${{ github.repository == inputs.private_repo && inputs.public_repo || inputs.private_repo }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate installation token
+        id: token
+        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1
+        with:
+          app-id: ${{ inputs.app_id }}
+          private-key: ${{ secrets.app_private_key }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Set GH_TOKEN
+        run: echo "GH_TOKEN=${{ steps.token.outputs.token }}" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          fetch-depth: 0
+          token: "${{ steps.token.outputs.token }}"
+
+      - name: Configure git identity
+        run: |
+          git config --global user.name "cognix-repo-sync[bot]"
+          git config --global user.email "270220925+cognix-repo-sync[bot]@users.noreply.github.com"
+
+      # Resolve the peer repo's default branch via the GitHub API rather
+      # than assuming it matches the source repo's default.  The two repos
+      # may use different default branch names (e.g. `master` vs `main`).
+      # The same value is used as the peer checkout ref and as the PR base
+      # for new sync stacks, so both paths stay in sync.
+      - name: Resolve peer default branch
+        id: peer_default
+        env:
+          PEER_REPO: ${{ github.repository == inputs.private_repo && inputs.public_repo || inputs.private_repo }}
+        run: |
+          branch=$(gh api "repos/${PEER_REPO}" --jq .default_branch)
+          echo "branch=${branch}" >> "$GITHUB_OUTPUT"
+
+      # Checkout the peer repo (always, to avoid conditional complexity).
+      # The Python code exits early if there are no unsynced commits.
+      - name: Checkout peer repo
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          repository: ${{ github.repository == inputs.private_repo && inputs.public_repo || inputs.private_repo }}
+          ref: ${{ steps.peer_default.outputs.branch }}
+          path: peer
+          fetch-depth: 0
+          token: ${{ steps.token.outputs.token }}
+
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          repository: nrelab/repo-sync
+          ref: ${{ inputs.repo_sync_ref }}
+          path: .repo-sync
+          token: ${{ steps.token.outputs.token }}
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Install repo-sync tools
+        run: pip install -e .repo-sync
+
+      - name: Build PR description agent image
+        run: docker build -f .repo-sync/docker/pr-description/Dockerfile -t repo-sync-pr-description .repo-sync
+
+      - name: Build conflict resolution agent image
+        run: docker build -f .repo-sync/docker/conflict-resolution/Dockerfile -t repo-sync-conflict-resolution .repo-sync
+      - name: Configure Git LFS
+        run: |
+          git lfs install --local
+          git -C peer lfs install --local
+
+      - name: Check if SSH key is provided
+        id: check-ssh-key
+        shell: bash
+        run: |
+          if [ "${{ secrets.ssh_key }}" != "" ]; then
+            echo "::output name=exists::true"
+          else
+            echo "::output name=exists::false"
+          fi
+
+      - name: Setup SSH keys
+        if: ${{ steps.check-ssh-key.outputs.exists == 'true' }}
+        uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.ssh_key }}
+
+      - name: Run setup command
+        if: inputs.setup_command != ''
+        run: ${{ inputs.setup_command }}
+
+      - name: Run sync
+        run: |
+          python -m repo_sync.workflows.cli run-sync \
+            --source-repo-dir . \
+            --peer-repo-dir peer \
+            --source-repo "${{ github.repository }}" \
+            --public-repo "${{ inputs.public_repo }}" \
+            --private-repo "${{ inputs.private_repo }}" \
+            --source-default-branch "${{ github.event.repository.default_branch }}" \
+            --peer-default-branch "${{ steps.peer_default.outputs.branch }}" \
+            --slack-webhook-url "${{ inputs.slack_webhook_url }}" \
+            --private-to-public-fixup-script "${{ inputs.private_to_public_fixup_script }}" \
+            --public-to-private-fixup-script "${{ inputs.public_to_private_fixup_script }}" \
+            --escalate-to "${{ inputs.escalate_to }}"
+        env:
+          COGNIX_API_KEY: ${{ secrets.cognix_api_key }}
