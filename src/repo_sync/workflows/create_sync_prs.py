@@ -16,6 +16,7 @@ from dataclasses import dataclass
 import json
 import logging
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -103,11 +104,21 @@ def _run_strip(snapshot_dir: str) -> bool:
     """
     try:
         # The strip CLI is designed to be called as `python -m repo_sync.strip.cli <dir>`.
-        # We call it via subprocess to match the workflow behavior exactly.
+        # Use the running interpreter (``python`` is not guaranteed to exist
+        # on all systems) and put this repo's ``src/`` on PYTHONPATH so the
+        # subprocess can import ``repo_sync`` even when the package is not
+        # pip-installed (e.g. running tests straight from a checkout).
+        src_root = str(Path(__file__).resolve().parents[2])
+        env = os.environ.copy()
+        pythonpath = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = (
+            src_root + os.pathsep + pythonpath if pythonpath else src_root
+        )
         result = subprocess.run(
-            ["python", "-m", "repo_sync.strip.cli", snapshot_dir],
+            [sys.executable, "-m", "repo_sync.strip.cli", snapshot_dir],
             capture_output=True,
             text=True,
+            env=env,
         )
         if result.returncode != 0:
             logger.error(
@@ -143,6 +154,32 @@ def _run_fixup_script(script_path: str, working_dir: str) -> bool:
     except Exception:
         logger.error("Fixup script %s raised an exception.", script_path, exc_info=True)
         return False
+
+
+def _run_peer_fixup(
+    peer_git: GitOps,
+    fixup_script: str,
+    short_sha: str,
+    source_repo: str,
+    slack_webhook_url: str,
+) -> None:
+    """Run the public-to-private fixup script on the peer working tree.
+
+    Any changes the script makes are amended into the current sync commit.
+    Raises PermanentSyncError if the script fails.
+    """
+    if not fixup_script:
+        return
+    if not _run_fixup_script(fixup_script, peer_git.repo_dir):
+        _notify_slack(
+            slack_webhook_url,
+            f"repo-sync: fixup script failed for {short_sha} in {source_repo}.",
+        )
+        raise PermanentSyncError(f"Fixup script failed for {short_sha}.")
+    status = peer_git._run(["status", "--porcelain"], check=False).stdout.strip()
+    if status:
+        peer_git.add_all()
+        peer_git._run(["commit", "--amend", "--no-edit"])
 
 
 def _mirror_lfs_objects(
@@ -734,6 +771,7 @@ def _sync_public_to_private(
     stack_base_branch: str,
     source_repo: str,
     slack_webhook_url: str,
+    fixup_script: str = "",
     escalate_to: str = "@oncall-client-primary",
 ) -> bool:
     """Handle public-to-private sync for a single commit.
@@ -801,6 +839,15 @@ def _sync_public_to_private(
         peer_git.commit_amend_message(
             current_msg, origin_trailer, allow_empty=True
         )
+
+    _run_peer_fixup(
+        peer_git=peer_git,
+        fixup_script=fixup_script,
+        short_sha=short_sha,
+        source_repo=source_repo,
+        slack_webhook_url=slack_webhook_url,
+    )
+
     lfs_snapshot_dir = tempfile.mkdtemp(prefix=f"repo-sync-lfs-{short_sha}-")
     try:
         source_git.archive_to_dir(source_sha, lfs_snapshot_dir)
@@ -940,6 +987,7 @@ def create_sync_prs(
                         stack_base_branch=stack_base_branch,
                         source_repo=source_repo,
                         slack_webhook_url=slack_webhook_url,
+                        fixup_script=fixup_script,
                         escalate_to=escalate_to,
                     )
 
@@ -1000,12 +1048,11 @@ def run_sync(
     if source_is_private:
         fixup_script = os.path.abspath(private_to_public_fixup_script) if private_to_public_fixup_script else ""
     else:
-        if public_to_private_fixup_script:
-            logger.warning(
-                "public-to-private fixup script is not yet implemented; ignoring '%s'.",
-                public_to_private_fixup_script,
-            )
-        fixup_script = ""
+        fixup_script = (
+            os.path.abspath(public_to_private_fixup_script)
+            if public_to_private_fixup_script
+            else ""
+        )
 
     source_git = GitOps(source_repo_dir)
     source_gh = GhOps(source_repo, token=os.environ.get("GH_TOKEN"))

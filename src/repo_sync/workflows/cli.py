@@ -435,7 +435,7 @@ def main() -> None:
     )
     p.add_argument(
         "--public-to-private-fixup-script", default="",
-        help="Optional script to run after cherry-pick for public-to-private sync (not yet implemented).",
+        help="Optional script to run on the peer working tree after cherry-pick for public-to-private sync; changes are amended into the sync commit.",
     )
     p.add_argument(
         "--escalate-to", default="@oncall-client-primary",

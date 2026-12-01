@@ -31,7 +31,7 @@ on:
         type: string
         default: ""
       public_to_private_fixup_script:
-        description: "Optional script to run after cherry-pick for public-to-private sync (not yet implemented). Receives the working directory as its sole argument."
+        description: "Optional script to run on the peer working tree after cherry-pick for public-to-private sync. Receives the working directory as its sole argument; changes are amended into the sync commit."
         required: false
         type: string
         default: ""

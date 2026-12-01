@@ -14,6 +14,7 @@ from repo_sync.workflows.create_sync_prs import (
     PermanentSyncError,
     _create_diff_repo,
     _run_fixup_script,
+    _run_peer_fixup,
 )
 
 
@@ -192,3 +193,60 @@ class TestCreateDiffRepoWithFixup:
                 shutil.rmtree(d, ignore_errors=True)
             if os.path.exists(patch_file):
                 os.remove(patch_file)
+
+
+# ---------------------------------------------------------------------------
+# _run_peer_fixup unit tests (public-to-private fixup)
+# ---------------------------------------------------------------------------
+
+
+class TestRunPeerFixup:
+    """Tests for the public-to-private fixup script helper."""
+
+    def _commit(self, git: GitOps, relpath: str, content: str) -> str:
+        filepath = os.path.join(git.repo_dir, relpath)
+        os.makedirs(os.path.dirname(filepath), exist_ok=True)
+        with open(filepath, "w") as f:
+            f.write(content)
+        git._run(["add", relpath])
+        git._run(["commit", "-m", f"add {relpath}"])
+        return git.rev_parse("HEAD")
+
+    def test_no_script_is_noop(self, tmp_path: Path) -> None:
+        git = _init_repo(str(tmp_path / "repo"))
+        self._commit(git, "a.txt", "a\n")
+        head_before = git.rev_parse("HEAD")
+        _run_peer_fixup(git, "", "abc1234", "pub/repo", "")
+        assert git.rev_parse("HEAD") == head_before
+
+    def test_changes_are_amended_into_commit(self, tmp_path: Path) -> None:
+        git = _init_repo(str(tmp_path / "repo"))
+        self._commit(git, "a.txt", "a\n")
+        head_before = git.rev_parse("HEAD")
+
+        script = _make_script(
+            tmp_path / "fixup.sh",
+            'echo "fixup" > "$1/b.txt"',
+        )
+        _run_peer_fixup(git, script, "abc1234", "pub/repo", "")
+
+        # HEAD moved (amend) and contains the fixup file.
+        assert git.rev_parse("HEAD") != head_before
+        assert (Path(git.repo_dir) / "b.txt").read_text().strip() == "fixup"
+        assert git._run(["status", "--porcelain"], check=False).stdout.strip() == ""
+
+    def test_clean_tree_leaves_commit_untouched(self, tmp_path: Path) -> None:
+        git = _init_repo(str(tmp_path / "repo"))
+        self._commit(git, "a.txt", "a\n")
+        head_before = git.rev_parse("HEAD")
+
+        script = _make_script(tmp_path / "noop.sh", "exit 0")
+        _run_peer_fixup(git, script, "abc1234", "pub/repo", "")
+        assert git.rev_parse("HEAD") == head_before
+
+    def test_failing_script_raises_permanent_error(self, tmp_path: Path) -> None:
+        git = _init_repo(str(tmp_path / "repo"))
+        self._commit(git, "a.txt", "a\n")
+        script = _make_script(tmp_path / "bad.sh", "exit 1")
+        with pytest.raises(PermanentSyncError, match="Fixup script failed"):
+            _run_peer_fixup(git, script, "abc1234", "pub/repo", "")

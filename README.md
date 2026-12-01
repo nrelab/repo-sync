@@ -247,7 +247,7 @@ cargo generate-lockfile
 **supported directions:**
 
 - `private_to_public_fixup_script` -- runs after stripping, before diff computation.  fully supported.
-- `public_to_private_fixup_script` -- config surface exists but execution is not yet implemented.
+- `public_to_private_fixup_script` -- runs on the peer (private) working tree after the cherry-pick commit is created; any changes it makes are amended into the sync commit before the PR is opened.
 
 ## known limitations
 
