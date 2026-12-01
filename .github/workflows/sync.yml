@@ -59,6 +59,12 @@ on:
       ssh_key:
         description: "Optional SSH private key for accessing private dependencies (e.g. private crates) during the setup command."
         required: false
+      dockerhub_username:
+        description: "Optional Docker Hub username for pulling the private agent base image."
+        required: false
+      dockerhub_token:
+        description: "Optional Docker Hub access token for pulling the private agent base image."
+        required: false
 
 concurrency:
   group: repo-sync-${{ github.repository == inputs.private_repo && 'private-to-public' || 'public-to-private' }}-${{ github.repository }}-${{ github.repository == inputs.private_repo && inputs.public_repo || inputs.private_repo }}
@@ -126,6 +132,20 @@ jobs:
 
       - name: Install repo-sync tools
         run: pip install -e .repo-sync
+
+      - name: Check if Docker Hub credentials are provided
+        id: check-dockerhub
+        shell: bash
+        run: |
+          if [ "${{ secrets.dockerhub_username }}" != "" ] && [ "${{ secrets.dockerhub_token }}" != "" ]; then
+            echo "::output name=exists::true"
+          else
+            echo "::output name=exists::false"
+          fi
+
+      - name: Login to Docker Hub
+        if: ${{ steps.check-dockerhub.outputs.exists == 'true' }}
+        run: echo "${{ secrets.dockerhub_token }}" | docker login -u "${{ secrets.dockerhub_username }}" --password-stdin
 
       - name: Build PR description agent image
         run: docker build -f .repo-sync/docker/pr-description/Dockerfile -t repo-sync-pr-description .repo-sync

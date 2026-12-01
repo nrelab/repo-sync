@@ -48,6 +48,12 @@ on:
       cognix_api_key:
         description: "Cognix API key for the conflict-resolution agent."
         required: false
+      dockerhub_username:
+        description: "Optional Docker Hub username for pulling the private agent base image."
+        required: false
+      dockerhub_token:
+        description: "Optional Docker Hub access token for pulling the private agent base image."
+        required: false
 
 # Serialize approval runs per PR.  Multiple events (opened, synchronize,
 # edited) can fire near-simultaneously; without this, parallel runs would
@@ -106,6 +112,20 @@ jobs:
 
       - name: Install repo-sync tools
         run: pip install -e .repo-sync
+
+      - name: Check if Docker Hub credentials are provided
+        id: check-dockerhub
+        shell: bash
+        run: |
+          if [ "${{ secrets.dockerhub_username }}" != "" ] && [ "${{ secrets.dockerhub_token }}" != "" ]; then
+            echo "::output name=exists::true"
+          else
+            echo "::output name=exists::false"
+          fi
+
+      - name: Login to Docker Hub
+        if: ${{ steps.check-dockerhub.outputs.exists == 'true' }}
+        run: echo "${{ secrets.dockerhub_token }}" | docker login -u "${{ secrets.dockerhub_username }}" --password-stdin
 
       - name: Build conflict resolution agent image
         run: docker build -f .repo-sync/docker/conflict-resolution/Dockerfile -t repo-sync-conflict-resolution .repo-sync
