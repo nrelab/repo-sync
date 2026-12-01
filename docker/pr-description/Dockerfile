@@ -35,7 +35,7 @@
 #       --cwd /mnt/snapshot \
 #       --output-format json
 
-FROM nrelab/cognix-agent:latest
+FROM khulnasoft/cognix-agent:latest
 
 # Install the PR description skill where the --skill flag can discover it.
 # The oz CLI searches .agents/skills/ (among others) in the home directory

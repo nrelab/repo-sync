@@ -29,7 +29,7 @@
 #       --cwd /mnt/repo \
 #       --output-format json
 
-FROM nrelab/cognix-agent:latest
+FROM khulnasoft/cognix-agent:latest
 
 # Install git.  The base image intentionally omits it (for isolation in
 # the PR description agent), but the conflict-resolution agent needs it
