@@ -35,7 +35,6 @@ FROM khulnasoft/cognix-agent:latest
 # the PR description agent), but the conflict-resolution agent needs it
 # to stage files, finalize rebases/cherry-picks, and commit resolutions.
 USER root
-COPY --from=cognix-signing-key /tmp/nrelab.gpg /etc/apt/trusted.gpg.d/nrelab.gpg
 RUN apt-get update -qq && apt-get install -y -qq git > /dev/null 2>&1 && rm -rf /var/lib/apt/lists/*
 USER cognix-agent
 
